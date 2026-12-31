@@ -7,14 +7,81 @@ const API_URL =
 const FALLBACK_NOTE = 'Direct knowledge base excerpt while live AI model access is being enabled'
 const GREETING = { from: 'bot', text: 'Hi! Ask me about our course, team programmes or policies.' }
 
-// One id per browser tab, so follow-up questions belong to the same session.
-function getSessionId() {
-  let id = sessionStorage.getItem('chatSessionId')
-  if (!id) {
-    id = crypto.randomUUID()
-    sessionStorage.setItem('chatSessionId', id)
+// Turnstile site key: public by design. The secret key stays in AWS.
+const SITE_KEY = '0x4AAAAAAHLOETLlzhg4lmfZ'
+const SESSION_URL = API_URL.replace(/\/chat$/, '/session')
+const STORE = 'chatSession'
+
+let scriptLoad
+function loadTurnstile() {
+  scriptLoad ||= new Promise((resolve, reject) => {
+    const script = document.createElement('script')
+    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
+    script.onload = () => resolve(window.turnstile)
+    script.onerror = () => {
+      scriptLoad = undefined
+      script.remove()
+      reject(new Error('verify'))
+    }
+    document.head.appendChild(script)
+  })
+  return scriptLoad
+}
+
+// Runs one challenge. It stays invisible unless Cloudflare wants the visitor to click.
+async function solveChallenge(container) {
+  const turnstile = await loadTurnstile()
+  let id
+  let timer
+  try {
+    return await new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error('verify')), 25000)
+      id = turnstile.render(container, {
+        sitekey: SITE_KEY,
+        appearance: 'interaction-only',
+        callback: resolve,
+        'error-callback': () => reject(new Error('verify')),
+      })
+    })
+  } finally {
+    clearTimeout(timer)
+    if (id !== undefined) turnstile.remove(id)
   }
-  return id
+}
+
+// A signed 30-minute token, kept per tab. Renewing with the old one keeps the same conversation.
+async function getToken(container) {
+  const saved = JSON.parse(sessionStorage.getItem(STORE) || 'null')
+  if (saved && saved.expiresAt - 60 > Date.now() / 1000) return saved.token
+  const turnstileToken = await solveChallenge(container)
+  const response = await fetch(SESSION_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ turnstileToken, sessionToken: saved?.token }),
+    signal: AbortSignal.timeout(15000),
+  })
+  if (!response.ok) throw new Error('verify')
+  const session = await response.json()
+  sessionStorage.setItem(STORE, JSON.stringify(session))
+  return session.token
+}
+
+async function ask(body, container) {
+  for (let attempt = 0; ; attempt++) {
+    const token = await getToken(container)
+    const response = await fetch(API_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(30000),
+    })
+    if (response.status === 401 && attempt === 0) {
+      sessionStorage.removeItem(STORE)
+      continue
+    }
+    if (!response.ok) throw new Error(String(response.status))
+    return response.json()
+  }
 }
 
 export default function ChatWidget() {
@@ -25,6 +92,7 @@ export default function ChatWidget() {
   const previousQuestion = useRef('')
   const endRef = useRef(null)
   const inputRef = useRef(null)
+  const challengeRef = useRef(null)
 
   useEffect(() => {
     if (open) inputRef.current?.focus()
@@ -44,18 +112,10 @@ export default function ChatWidget() {
     setInput('')
     setBusy(true)
     try {
-      const response = await fetch(API_URL, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          message,
-          sessionId: getSessionId(),
-          previousQuestion: previousQuestion.current,
-        }),
-        signal: AbortSignal.timeout(30000),
-      })
-      if (!response.ok) throw new Error(String(response.status))
-      const data = await response.json()
+      const data = await ask(
+        { message, previousQuestion: previousQuestion.current },
+        challengeRef.current,
+      )
       previousQuestion.current = message
       add({
         from: 'bot',
@@ -70,6 +130,8 @@ export default function ChatWidget() {
         text:
           error.message === '429'
             ? 'Too many requests just now. Please wait a few seconds and try again.'
+            : error.message === 'verify'
+            ? 'Sorry, I could not verify your browser. Please reload the page and try again.'
             : 'Sorry, I could not reach the assistant. Please try again or use the Contact Us page.',
       })
     } finally {
@@ -117,6 +179,7 @@ export default function ChatWidget() {
           </form>
         </section>
       )}
+      <div ref={challengeRef} />
       <button type="button" className="btn chat-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
         {open ? 'Close chat' : '💬 Ask us'}
       </button>
