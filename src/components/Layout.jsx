@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { NavLink, Link, Outlet, useLocation } from 'react-router-dom'
 import { brand } from '../data/site.js'
+import ChatWidget from './ChatWidget.jsx'
 
 const nav = [
   { to: '/', label: 'Home', end: true },
@@ -70,6 +71,7 @@ export default function Layout() {
         </div>
         <div className="container copyright">© 2026 {brand.name} (fictitious demo). All rights reserved.</div>
       </footer>
+      <ChatWidget />
     </>
   )
 }
