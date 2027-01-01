@@ -25,7 +25,7 @@ npm run preview   # serves the build; the chat API does not accept this origin
 | `src/data/site.js` | Site content |
 | `amplify.jsonc` | AWS Amplify Gen 3 build and hosting settings |
 
-## Deployment
+## How to deploy
 
 Hosted on AWS Amplify Gen 3. With AWS credentials configured:
 
